@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HAR – reconnaissance d'activité</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1d2433; --muted:#667085; --accent:#2f6fde; --ok:#1a7f4b; --err:#b42318; --rec:#c4320a; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:-apple-system,system-ui,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--ink); }
+  main { max-width:520px; margin:0 auto; padding:20px 16px 40px; }
+  h1 { font-size:1.25rem; margin:0 0 4px; }
+  h2 { font-size:1.05rem; margin:0 0 8px; }
+  .muted { color:var(--muted); font-size:.9rem; }
+  .card { background:var(--card); border-radius:14px; padding:16px; margin-top:14px; box-shadow:0 1px 3px rgba(0,0,0,.06); }
+  button, select { width:100%; font-size:1rem; padding:13px; border:0; border-radius:10px; margin-top:10px; }
+  button { background:var(--accent); color:#fff; }
+  button.secondary { background:#e7ecf5; color:var(--ink); }
+  button.rec { background:var(--rec); }
+  button:disabled { opacity:.45; }
+  select { background:#eef1f5; color:var(--ink); -webkit-appearance:none; appearance:none; }
+  .row { display:flex; gap:8px; } .row > * { flex:1; }
+  #activity { font-size:2.6rem; font-weight:700; text-align:center; margin:8px 0 2px; min-height:3.2rem; }
+  #confidence { text-align:center; }
+  .bar { display:flex; align-items:center; gap:8px; margin:6px 0; font-size:.95rem; }
+  .bar span:first-child { width:90px; }
+  .track { flex:1; height:12px; background:#eef1f5; border-radius:6px; overflow:hidden; }
+  .fill { height:100%; width:0; transition:width .3s; }
+  .bar span:last-child { width:56px; text-align:right; font-variant-numeric:tabular-nums; }
+  #status, #recStatus { margin-top:10px; font-size:.9rem; }
+  .err { color:var(--err); } .ok { color:var(--ok); } .recording { color:var(--rec); font-weight:600; }
+  ol { padding-left:20px; margin:6px 0 0; } li { margin:4px 0; }
+  canvas { width:100%; height:38px; border-radius:6px; background:#eef1f5; display:block; margin-top:6px; }
+  .legend { display:flex; flex-wrap:wrap; gap:4px 12px; margin-top:8px; font-size:.82rem; color:var(--muted); }
+  .legend i { display:inline-block; width:10px; height:10px; border-radius:3px; margin-right:4px; vertical-align:-1px; }
+  table { width:100%; border-collapse:collapse; font-size:.9rem; margin-top:6px; }
+  td { padding:3px 0; } td:last-child { text-align:right; font-variant-numeric:tabular-nums; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Reconnaissance d'activité (HAR)</h1>
+  <div class="muted">CNN 1D entraîné sur UCI HAR, 5 classes. Le réseau tourne dans ce navigateur : les mesures ne quittent pas le téléphone.</div>
+
+  <div class="card">
+    <strong>Mode d'emploi</strong>
+    <ol class="muted">
+      <li>Appuie sur <b>Démarrer les capteurs</b> (accepte l'accès au mouvement).</li>
+      <li>Appuie sur <b>Calibrer</b>, puis place le téléphone à la ceinture ou dans la poche avant, à la verticale, et reste <b>debout immobile</b>.</li>
+      <li>Bouge : marche, escaliers, assieds-toi, allonge-toi. Garde l'écran allumé.</li>
+    </ol>
+    <button id="start">Démarrer les capteurs</button>
+    <button id="calib" class="secondary" disabled>Calibrer (debout, immobile)</button>
+    <div id="status" class="muted">Chargement du modèle…</div>
+  </div>
+
+  <div class="card">
+    <div id="activity">—</div>
+    <div id="confidence" class="muted">&nbsp;</div>
+    <div id="bars"></div>
+  </div>
+
+  <div class="card">
+    <h2>Historique de la session</h2>
+    <div class="muted">10 dernières minutes</div>
+    <canvas id="timeline" width="1000" height="76"></canvas>
+    <div class="legend" id="legend"></div>
+    <table id="totals"></table>
+    <button id="clearHist" class="secondary">Effacer l'historique</button>
+  </div>
+
+  <div class="card">
+    <h2>Collecte de données étiquetées</h2>
+    <div class="muted">Choisis l'activité que tu vas faire, puis lance l'enregistrement. Il démarre 5 s plus tard (vibration), le temps de ranger le téléphone. Les 3 dernières secondes avant l'arrêt sont supprimées. Vise environ 2 minutes par activité.</div>
+    <select id="truth"></select>
+    <button id="rec" class="rec" disabled>Démarrer l'enregistrement</button>
+    <div id="recStatus" class="muted">&nbsp;</div>
+    <table id="counts"></table>
+    <div class="row">
+      <button id="download" class="secondary">Télécharger CSV</button>
+      <button id="upload" class="secondary" hidden>Envoyer au Mac</button>
+    </div>
+    <button id="wipe" class="secondary">Effacer les enregistrements</button>
+  </div>
+
+  <div class="card muted" id="tech">Fréquence capteurs : — Hz · Calibration : aucune</div>
+</main>
+
+<script src="har.js"></script>
+<script>
+const NAMES = { ALLONGE:'Allongé', ASSIS:'Assis', DEBOUT:'Debout', ESCALIERS:'Escaliers', MARCHE:'Marche' };
+const COLORS = { ALLONGE:'#7a5af8', ASSIS:'#2f6fde', DEBOUT:'#12b2a8', ESCALIERS:'#f79009', MARCHE:'#d92d7a' };
+const LABELS = Object.keys(NAMES);
+// Safari (iOS) donne l'accélération avec le signe opposé à la norme suivie par Chrome Android
+const IS_IOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const ACC_SIGN = IS_IOS ? -1 : 1;
+const DEG = Math.PI / 180;
+const SESSION = new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '');
+
+let model = null;
+const buf = [];            // {t, a:[x,y,z] m/s², g:[x,y,z] rad/s}
+let R = JSON.parse(localStorage.getItem('har_R') || 'null');
+let running = false, recent = [], wakeLock = null;
+const hist = [];           // {t (ms epoch), label}
+let rec = null;            // {label, startAt, rows:[]} pendant un enregistrement
+
+const $ = id => document.getElementById(id);
+function status(msg, cls = 'muted') { $('status').className = cls; $('status').textContent = msg; }
+function recStatus(msg, cls = 'muted') { $('recStatus').className = cls; $('recStatus').textContent = msg; }
+const fmt = s => s >= 60 ? `${Math.floor(s / 60)} min ${String(Math.round(s % 60)).padStart(2, '0')} s` : `${Math.round(s)} s`;
+
+$('bars').innerHTML = LABELS.map(l =>
+  `<div class="bar"><span>${NAMES[l]}</span><div class="track"><div class="fill" id="f_${l}" style="background:${COLORS[l]}"></div></div><span id="p_${l}">–</span></div>`).join('');
+$('legend').innerHTML = LABELS.map(l => `<span><i style="background:${COLORS[l]}"></i>${NAMES[l]}</span>`).join('');
+$('truth').innerHTML = LABELS.map(l => `<option value="${l}">${NAMES[l]}</option>`).join('');
+
+// ---------------- stockage des enregistrements (IndexedDB, survit à un rechargement) ----------------
+const dbReady = new Promise((resolve, reject) => {
+  const req = indexedDB.open('har_collecte', 1);
+  req.onupgradeneeded = () => req.result.createObjectStore('windows', { autoIncrement: true });
+  req.onsuccess = () => resolve(req.result);
+  req.onerror = () => reject(req.error);
+});
+async function store(mode, fn) {
+  const db = await dbReady;
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('windows', mode), st = tx.objectStore('windows');
+    const r = fn(st);
+    tx.oncomplete = () => resolve(r && r.result);
+    tx.onerror = () => reject(tx.error);
+  });
+}
+const saveRows = rows => store('readwrite', st => rows.forEach(r => st.add(r)));
+const allRows = () => store('readonly', st => st.getAll());
+const wipeRows = () => store('readwrite', st => st.clear());
+
+async function refreshCounts() {
+  const rows = await allRows();
+  const n = Object.fromEntries(LABELS.map(l => [l, 0]));
+  rows.forEach(r => n[r.vrai]++);
+  // une fenêtre par seconde environ
+  $('counts').innerHTML = LABELS.map(l => `<tr><td>${NAMES[l]}</td><td>${n[l]} fenêtres (~${fmt(n[l])})</td></tr>`).join('') +
+    `<tr><td><b>Total</b></td><td><b>${rows.length}</b></td></tr>`;
+  return rows;
+}
+
+function toCSV(rows) {
+  const head = ['session', 't_ms', 'vrai', 'predit', ...LABELS.map(l => 'p_' + l), 'calibre', 'hz',
+    ...Array.from({ length: 6 * 128 }, (_, i) => `x${i}`)];
+  const lines = rows.map(r => [r.session, r.t, r.vrai, r.predit, ...r.proba.map(v => v.toFixed(4)), r.calibre ? 1 : 0,
+    r.hz.toFixed(1), ...r.x.map(v => v.toFixed(5))].join(','));
+  return [head.join(','), ...lines].join('\n') + '\n';
+}
+
+// ---------------- capteurs ----------------
+function onMotion(e) {
+  const a = e.accelerationIncludingGravity, r = e.rotationRate;
+  if (!a || a.x === null) return;
+  buf.push({
+    t: performance.now(),
+    a: [ACC_SIGN * a.x, ACC_SIGN * a.y, ACC_SIGN * a.z],
+    // rotationRate : beta autour de x, gamma autour de y, alpha autour de z, en degrés/s
+    g: r && r.beta !== null ? [r.beta * DEG, r.gamma * DEG, r.alpha * DEG] : [0, 0, 0],
+  });
+  const cutoff = performance.now() - 5000;
+  while (buf.length && buf[0].t < cutoff) buf.shift();
+}
+const lastSeconds = s => { const c = performance.now() - s * 1000; return buf.filter(p => p.t >= c); };
+function sampleRate() {
+  const pts = lastSeconds(2);
+  return pts.length > 1 ? (pts.length - 1) / ((pts[pts.length - 1].t - pts[0].t) / 1000) : 0;
+}
+function updateTech() {
+  $('tech').textContent = `Fréquence capteurs : ${sampleRate().toFixed(0)} Hz · Calibration : ${R ? 'faite' : 'aucune'}` + (IS_IOS ? ' · iOS' : '');
+}
+
+async function keepAwake() {
+  try { if ('wakeLock' in navigator) wakeLock = await navigator.wakeLock.request('screen'); } catch (_) {}
+}
+document.addEventListener('visibilitychange', () => { if (running && document.visibilityState === 'visible') keepAwake(); });
+
+$('start').onclick = async () => {
+  if (!window.isSecureContext) { status("La page n'est pas en HTTPS : le navigateur bloque les capteurs.", 'err'); return; }
+  try {
+    if (typeof DeviceMotionEvent !== 'undefined' && typeof DeviceMotionEvent.requestPermission === 'function') {
+      const p = await DeviceMotionEvent.requestPermission();   // obligatoire sur iOS
+      if (p !== 'granted') { status('Accès aux capteurs refusé.', 'err'); return; }
+    }
+  } catch (err) { status('Permission impossible : ' + err.message, 'err'); return; }
+  window.addEventListener('devicemotion', onMotion);
+  running = true;
+  keepAwake();
+  $('start').disabled = true; $('calib').disabled = false; $('rec').disabled = false;
+  status(R ? 'Capteurs actifs. Calibration précédente réutilisée.' : 'Capteurs actifs. Fais la calibration.', 'ok');
+  setTimeout(() => {
+    if (!buf.length) {
+      status("Aucune mesure reçue : cet appareil n'a pas de capteur de mouvement. Ouvre la page sur le téléphone.", 'err');
+      $('calib').disabled = $('rec').disabled = true;
+    }
+  }, 2000);
+  setInterval(updateTech, 1000);
+  setInterval(tick, 1000);
+};
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+$('calib').onclick = async () => {
+  $('calib').disabled = true;
+  for (let s = 5; s > 0; s--) { status(`Place le téléphone et reste debout immobile… ${s}`); await sleep(1000); }
+  status('Mesure en cours (3 s)…');
+  await sleep(3000);
+  try {
+    R = model.calibration(lastSeconds(3).map(p => p.a));
+    localStorage.setItem('har_R', JSON.stringify(R));
+    recent = [];
+    status('Calibration faite.', 'ok');
+    navigator.vibrate && navigator.vibrate(200);
+  } catch (err) { status('Calibration ratée : ' + err.message, 'err'); }
+  $('calib').disabled = false;
+};
+
+// ---------------- prédiction, une fois par seconde ----------------
+function tick() {
+  const pts = lastSeconds(3);
+  if (!model || pts.length < 20) return;
+  let x;
+  try { x = model.toWindow(pts.map(p => p.t), pts.map(p => p.a), pts.map(p => p.g), R); }
+  catch (_) { return; }   // pas encore 2,56 s de mesures
+  const p = model.predictProba(x);
+  const raw = LABELS[p.indexOf(Math.max(...p))];
+
+  // enregistrement : on garde la fenêtre brute (déjà calibrée) avec l'étiquette choisie
+  if (rec && Date.now() >= rec.startAt) {
+    rec.rows.push({ session: SESSION, t: Date.now(), vrai: rec.label, predit: raw, proba: p, calibre: !!R,
+                    hz: sampleRate(), x: x.flatMap(r => Array.from(r)) });
+    recStatus(`● Enregistrement « ${NAMES[rec.label]} » : ${rec.rows.length} fenêtres`, 'recording');
+  }
+
+  // affichage lissé : moyenne des probabilités sur les 3 dernières fenêtres
+  recent.push(p); if (recent.length > 3) recent.shift();
+  const avg = LABELS.map((_, k) => recent.reduce((s, q) => s + q[k], 0) / recent.length);
+  const k = avg.indexOf(Math.max(...avg)), best = LABELS[k];
+  $('activity').textContent = NAMES[best];
+  $('confidence').textContent = `confiance ${(avg[k] * 100).toFixed(0)} %` + (R ? '' : ' · sans calibration');
+  LABELS.forEach((l, i) => { $('f_' + l).style.width = (avg[i] * 100).toFixed(1) + '%'; $('p_' + l).textContent = (avg[i] * 100).toFixed(0) + '%'; });
+
+  hist.push({ t: Date.now(), label: best });
+  drawHistory();
+}
+
+// ---------------- historique ----------------
+function drawHistory() {
+  const cv = $('timeline'), ctx = cv.getContext('2d'), W = cv.width, H = cv.height;
+  const span = 10 * 60 * 1000, now = Date.now();
+  ctx.clearRect(0, 0, W, H);
+  for (let i = 0; i < hist.length; i++) {
+    const t0 = hist[i].t, t1 = i + 1 < hist.length ? hist[i + 1].t : t0 + 1000;
+    if (t1 < now - span) continue;
+    const x0 = Math.max(0, (t0 - (now - span)) / span * W), x1 = Math.min(W, (Math.min(t1, t0 + 3000) - (now - span)) / span * W);
+    ctx.fillStyle = COLORS[hist[i].label];
+    ctx.fillRect(x0, 0, Math.max(1, x1 - x0), H);
+  }
+  // durée de chaque activité (un point d'historique = environ 1 s ; les trous de plus de 3 s ne comptent pas)
+  const tot = Object.fromEntries(LABELS.map(l => [l, 0]));
+  for (let i = 0; i < hist.length; i++) {
+    const dt = i + 1 < hist.length ? (hist[i + 1].t - hist[i].t) / 1000 : 1;
+    tot[hist[i].label] += Math.min(dt, 3);
+  }
+  const all = Object.values(tot).reduce((a, b) => a + b, 0) || 1;
+  $('totals').innerHTML = LABELS.map(l =>
+    `<tr><td><i style="display:inline-block;width:10px;height:10px;border-radius:3px;background:${COLORS[l]};margin-right:6px"></i>${NAMES[l]}</td>` +
+    `<td>${fmt(tot[l])} · ${(tot[l] / all * 100).toFixed(0)} %</td></tr>`).join('');
+}
+$('clearHist').onclick = () => { hist.length = 0; drawHistory(); };
+
+// ---------------- collecte ----------------
+$('rec').onclick = async () => {
+  if (!rec) {
+    if (!R && !confirm("Pas de calibration : les fenêtres enregistrées seront moins comparables. Continuer quand même ?")) return;
+    rec = { label: $('truth').value, startAt: Date.now() + 5000, rows: [] };
+    $('rec').textContent = "Arrêter l'enregistrement"; $('truth').disabled = true;
+    recStatus(`Départ dans 5 s : range le téléphone et commence « ${NAMES[rec.label]} ».`, 'recording');
+    setTimeout(() => { if (rec) navigator.vibrate && navigator.vibrate(300); }, 5000);
+  } else {
+    const stopAt = Date.now();
+    const kept = rec.rows.filter(r => r.t <= stopAt - 3000);   // on retire la sortie de poche
+    await saveRows(kept);
+    recStatus(`${kept.length} fenêtres « ${NAMES[rec.label]} » enregistrées.`, 'ok');
+    rec = null;
+    $('rec').textContent = "Démarrer l'enregistrement"; $('truth').disabled = false;
+    refreshCounts();
+  }
+};
+
+$('download').onclick = async () => {
+  const rows = await allRows();
+  if (!rows.length) { recStatus('Aucun enregistrement.', 'err'); return; }
+  const blob = new Blob([toCSV(rows)], { type: 'text/csv' });
+  const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: `collecte_${SESSION}.csv` });
+  document.body.appendChild(a); a.click(); a.remove();
+  recStatus(`${rows.length} fenêtres exportées.`, 'ok');
+};
+
+$('upload').onclick = async () => {
+  const rows = await allRows();
+  if (!rows.length) { recStatus('Aucun enregistrement.', 'err'); return; }
+  try {
+    const res = await fetch('upload', { method: 'POST', headers: { 'Content-Type': 'text/csv' }, body: toCSV(rows) });
+    const d = await res.json();
+    if (!res.ok) throw new Error(d.error || res.status);
+    recStatus(`Envoyé au Mac : ${d.file} (${d.rows} fenêtres).`, 'ok');
+  } catch (err) { recStatus('Envoi impossible : ' + err.message, 'err'); }
+};
+
+$('wipe').onclick = async () => {
+  if (!confirm('Effacer toutes les fenêtres enregistrées sur ce téléphone ?')) return;
+  await wipeRows(); refreshCounts(); recStatus('Enregistrements effacés.');
+};
+
+// ---------------- démarrage ----------------
+fetch('model/weights.json').then(r => r.json()).then(j => {
+  model = HAR.createModel(j);
+  status(`Modèle chargé (accuracy test UCI : ${(j.meta.test_accuracy * 100).toFixed(1)} %).`);
+}).catch(err => status('Modèle introuvable : ' + err.message, 'err'));
+// Le bouton « Envoyer au Mac » n'apparaît que si la page est servie par server.py
+fetch('info').then(r => r.ok && r.json()).then(d => { if (d && d.upload) $('upload').hidden = false; }).catch(() => {});
+refreshCounts();
+drawHistory();
+</script>
+</body>
+</html>
